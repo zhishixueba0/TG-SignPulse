@@ -13,7 +13,6 @@
 name: Build and push GHCR image
 
 on:
-  push:
   workflow_dispatch:
 
 permissions:
