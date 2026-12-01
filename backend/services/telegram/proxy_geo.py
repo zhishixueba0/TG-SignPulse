@@ -103,6 +103,11 @@ def ip_type_label(is_hosting: Optional[bool]) -> str:
 
 
 async def _resolve_ip(host: str) -> Optional[str]:
+    """只认 DNS：host 本身是 IP 直接返回，否则 gethostbyname 解析。
+
+    DNS 失败即返回 None，不猜域名里嵌的 IP——VPS 网络自由，
+    解析失败只能是对面代理的网络死了，硬抠前缀只会把死代理当活的。
+    """
     try:
         socket.inet_aton(host)
         return host

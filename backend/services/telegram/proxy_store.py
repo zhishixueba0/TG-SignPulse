@@ -15,6 +15,7 @@ _client/_resolve_proxy_and_device_kwargs 与 verify_account_proxy 都走它。
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import socket
@@ -36,6 +37,7 @@ from backend.services.telegram.proxy_geo import (
 from backend.utils.atomic_io import write_json_atomic
 from backend.utils.proxy import build_proxy_dict, format_proxy_url, probe_proxy_exit
 from backend.utils.tg_session import (
+    _load_account_store,
     get_account_profile,
     list_account_names,
     set_account_profile,
@@ -278,8 +280,21 @@ def canonical_url(row: Proxy) -> str:
 
 
 def canonical_display_url(row: Proxy) -> str:
-    """展示用 URL：不含任何凭据（用户名、密码、secret 全不出现）。"""
-    return f"{row.ptype}://{row.host}:{row.port}"
+    """展示用 URL：不含任何凭据（用户名、密码、secret 全不出现）。
+
+    优先用解析出的 IP（必须是合法 IP，否则可能是域名本身被误存进
+    resolved_ip，如 212.108.98.8.aprawod.ir），无效或为空才回落 host，
+    避免卡片第二行出现域名。分享链接不受影响（见 build_proxy_share_link）。
+    """
+    host = row.host or ""
+    resolved = (row.resolved_ip or "").strip()
+    if resolved:
+        try:
+            ipaddress.ip_address(resolved)
+            host = resolved
+        except ValueError:
+            pass
+    return f"{row.ptype}://{host}:{row.port}"
 
 
 def build_proxy_share_link(row: Proxy) -> str:
@@ -758,14 +773,47 @@ def set_account_proxy_binding(
     return get_account_proxy_binding(account_name)
 
 
+def _route_display_name(account_name: str, profile: dict) -> str:
+    """路由列表上行展示名：profile 的 label → username → name → account key。"""
+    for key in ("label", "username", "name"):
+        value = profile.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return account_name
+
+
+def _route_phone(account_name: str, profile: dict) -> Optional[str]:
+    """路由列表下行手机号：profile 的 phone，没有则 account key 本身是
+    手机号（全数字且长度 >= 10）时用它，否则为 None。"""
+    phone = profile.get("phone")
+    if isinstance(phone, str) and phone.strip():
+        return phone.strip()
+    if isinstance(phone, int):
+        return str(phone)
+    key = (account_name or "").strip()
+    if key.isdigit() and len(key) >= 10:
+        return key
+    return None
+
+
 def list_account_routes() -> list[dict]:
     """账号路由列表：每个账号一行，含当前线路与在线状态。"""
     routes = []
+    try:
+        store_accounts = _load_account_store().get("accounts") or {}
+    except Exception:
+        store_accounts = {}
     for name in list_account_names():
         binding = get_account_proxy_binding(name)
+        entry = store_accounts.get(name)
+        profile = (
+            entry if isinstance(entry, dict) else (get_account_profile(name) or {})
+        )
         routes.append(
             {
                 "account_name": name,
+                "display_name": _route_display_name(name, profile),
+                "phone": _route_phone(name, profile),
                 "mode": binding["mode"],
                 "proxy_id": binding.get("proxy_id"),
                 "proxy_label": binding.get("proxy_label"),

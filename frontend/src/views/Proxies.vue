@@ -61,7 +61,12 @@ const { confirm } = useConfirm()
 
 const proxies = ref<ProxyItem[]>([])
 const total = ref(0)
-const routes = ref<ProxyRoute[]>([])
+/** 路由行：后端新增 display_name/phone（老后端没有时回落 account_name） */
+interface RouteDisplay extends ProxyRoute {
+  display_name?: string | null
+  phone?: string | null
+}
+const routes = ref<RouteDisplay[]>([])
 const globalProxy = ref<{ set: boolean; display_url: string | null }>({ set: false, display_url: null })
 const subscriptionUrl = ref('')
 const defaultSubscriptionUrl = ref('')
@@ -934,9 +939,9 @@ const saveRoute = async () => {
               {{ route.account_name.substring(0, 2) }}
             </div>
             <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium text-[var(--sp-text)] truncate">{{ route.account_name }}</div>
+              <div class="text-sm font-medium text-[var(--sp-text)] truncate">{{ route.display_name || route.account_name }}</div>
               <div class="text-xs text-[var(--sp-text-muted)] mt-0.5 font-mono truncate">
-                {{ t('accounts.idNumber') }}：{{ route.account_name }}
+                {{ t('accounts.idNumber') }}：{{ route.phone || route.account_name }}
                 <span v-if="route.online" class="text-emerald-600 dark:text-emerald-400">· {{ t('accounts.statusOk') }}</span>
               </div>
             </div>

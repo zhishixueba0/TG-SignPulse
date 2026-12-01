@@ -304,6 +304,25 @@ const saveRemarkIfPresent = async (token: string) => {
   }
 }
 
+/** 账号名自动填充：用户没填账号名时，用登录成功返回的账号自身显示名
+ *（Telegram 名字 → username → 后端派生的账号名）填充，不留空。 */
+const fillAccountNameFromInfo = (info: {
+  first_name?: string | null
+  username?: string | null
+  account_name?: string | null
+  account?: { first_name?: string | null, username?: string | null, name?: string | null } | null
+}) => {
+  if (form.value.account_name) return
+  const account = info.account
+  const name = info.first_name?.trim()
+    || info.username?.trim()
+    || account?.first_name?.trim()
+    || account?.username?.trim()
+    || account?.name?.trim()
+    || info.account_name?.trim()
+  if (name) form.value.account_name = name
+}
+
 // ============ QR Login Logic ============
 
 const pollStatus = async (token: string, lid: string) => {
@@ -312,6 +331,7 @@ const pollStatus = async (token: string, lid: string) => {
     if (res.status === 'success') {
       pollHandle?.stop()
       pollHandle = null
+      fillAccountNameFromInfo(res)
       await saveRemarkIfPresent(token)
       loading.value = false
       toast.success(t('addAccount.loginSuccess'))
@@ -352,6 +372,7 @@ const handleQrPasswordSubmit = async (token: string, lid: string) => {
     })
     // 如果后端直接返回 success，说明登录已完成，无需再轮询
     if (res.success) {
+      fillAccountNameFromInfo(res)
       await saveRemarkIfPresent(token)
       loading.value = false
       toast.success(t('addAccount.loginSuccess'))
@@ -399,7 +420,15 @@ const handleGetQr = async () => {
 // ============ Code Login Logic ============
 
 const handleSendCode = async () => {
-  if (!form.value.account_name || !form.value.phone_number) {
+  if (!form.value.phone_number) {
+    error.value = t('addAccount.namePhoneRequired')
+    return
+  }
+  // 账号名没填就用手机号当账号名，不用用户再想一个名字
+  if (!form.value.account_name) {
+    form.value.account_name = form.value.phone_number.replace(/[^0-9]/g, '')
+  }
+  if (!form.value.account_name) {
     error.value = t('addAccount.namePhoneRequired')
     return
   }
@@ -517,10 +546,11 @@ const handleSave = async () => {
         return
       }
       await runSaveStep(async () => {
-        await submitPasskeyPassword(token, {
+        const res = await submitPasskeyPassword(token, {
           passkey_id: passkeyId.value,
           password: form.value.password,
         })
+        fillAccountNameFromInfo(res)
         toast.success(t('addAccount.loginSuccess'))
         emit('success')
         handleClose()
@@ -545,10 +575,23 @@ const handleSave = async () => {
       })
       if (res.need_password && res.passkey_id) {
         passkeyId.value = res.passkey_id
+        if (form.value.password) {
+          // 二级密码已提前填好：同一提交里直接带上，不用再点一次
+          const pwRes = await submitPasskeyPassword(token, {
+            passkey_id: res.passkey_id,
+            password: form.value.password,
+          })
+          fillAccountNameFromInfo(pwRes)
+          toast.success(t('addAccount.loginSuccess'))
+          emit('success')
+          handleClose()
+          return
+        }
         passkeyNeedPassword.value = true
         error.value = t('addAccount.needPassword')
         return
       }
+      fillAccountNameFromInfo(res)
       toast.success(t('addAccount.loginSuccess'))
       emit('success')
       handleClose()
@@ -570,7 +613,7 @@ const handleSave = async () => {
       return
     }
     await runSaveStep(async () => {
-      await verifyAccountLogin(token, {
+      const res = await verifyAccountLogin(token, {
         account_name: form.value.account_name,
         phone_number: form.value.phone_number,
         phone_code: form.value.phone_code,
@@ -578,6 +621,7 @@ const handleSave = async () => {
         password: form.value.password || undefined,
         ...loginProxyPayload(proxyMode.value, proxyId.value, form.value.proxy),
       })
+      fillAccountNameFromInfo(res)
       await saveRemarkIfPresent(token)
       toast.success(t('addAccount.loginSuccess'))
       emit('success')
@@ -680,7 +724,7 @@ onUnmounted(() => {
 
       <!-- Common Fields -->
       <div class="space-y-1.5">
-        <label class="ui-label" for="add-account-name">{{ t('addAccount.accountName') }} <span class="text-rose-500">*</span></label>
+        <label class="ui-label" for="add-account-name">{{ t('addAccount.accountName') }}</label>
         <input 
           id="add-account-name"
           v-model="form.account_name"
@@ -900,14 +944,14 @@ onUnmounted(() => {
             class="ui-input font-mono text-xs"
           >
         </div>
-        <!-- 2FA password, shown only after the server accepts the passkey -->
-        <div v-if="passkeyNeedPassword" class="space-y-1.5">
-          <label class="ui-label" for="add-account-passkey-2fa">{{ t('addAccount.cloudPassword') }} <span class="text-rose-500">*</span></label>
+        <!-- 2FA password: always shown in passkey mode (may be left empty on first submit) -->
+        <div class="space-y-1.5">
+          <label class="ui-label" for="add-account-passkey-2fa">{{ t('addAccount.cloudPassword') }}</label>
           <input
             id="add-account-passkey-2fa"
             v-model="form.password"
             type="password"
-            autocomplete="new-password"
+            autocomplete="off"
             :placeholder="t('addAccount.cloudPasswordPlaceholder')"
             class="ui-input"
           >
