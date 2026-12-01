@@ -55,6 +55,113 @@ DEFAULT_SUBSCRIPTION_URL = (
 
 PROXY_MODES = ("inherit", "direct", "pool", "custom")
 
+# 故障转移的“临近地区”分组（国家码 -> 地区组）：代理挂了先找同国家，
+# 没有再找同组国家，最后才找任意空闲代理、直连兜底。
+_REGION_GROUPS: dict[str, str] = {
+    # 西欧
+    "DE": "EU_WEST",
+    "NL": "EU_WEST",
+    "BE": "EU_WEST",
+    "LU": "EU_WEST",
+    "FR": "EU_WEST",
+    "AT": "EU_WEST",
+    "CH": "EU_WEST",
+    "IE": "EU_WEST",
+    "GB": "EU_WEST",
+    "MC": "EU_WEST",
+    # 北欧
+    "FI": "EU_NORTH",
+    "SE": "EU_NORTH",
+    "NO": "EU_NORTH",
+    "DK": "EU_NORTH",
+    "IS": "EU_NORTH",
+    "EE": "EU_NORTH",
+    "LV": "EU_NORTH",
+    "LT": "EU_NORTH",
+    # 东欧
+    "PL": "EU_EAST",
+    "CZ": "EU_EAST",
+    "SK": "EU_EAST",
+    "HU": "EU_EAST",
+    "RO": "EU_EAST",
+    "BG": "EU_EAST",
+    "HR": "EU_EAST",
+    "SI": "EU_EAST",
+    "RS": "EU_EAST",
+    "UA": "EU_EAST",
+    "BY": "EU_EAST",
+    "RU": "EU_EAST",
+    "MD": "EU_EAST",
+    # 南欧
+    "ES": "EU_SOUTH",
+    "PT": "EU_SOUTH",
+    "IT": "EU_SOUTH",
+    "GR": "EU_SOUTH",
+    "TR": "EU_SOUTH",
+    "MT": "EU_SOUTH",
+    "CY": "EU_SOUTH",
+    "AL": "EU_SOUTH",
+    "BA": "EU_SOUTH",
+    "ME": "EU_SOUTH",
+    # 北美
+    "US": "NORTH_AM",
+    "CA": "NORTH_AM",
+    "MX": "NORTH_AM",
+    # 东亚
+    "JP": "EAST_ASIA",
+    "KR": "EAST_ASIA",
+    "CN": "EAST_ASIA",
+    "TW": "EAST_ASIA",
+    "HK": "EAST_ASIA",
+    "MO": "EAST_ASIA",
+    # 东南亚
+    "SG": "SE_ASIA",
+    "MY": "SE_ASIA",
+    "TH": "SE_ASIA",
+    "VN": "SE_ASIA",
+    "PH": "SE_ASIA",
+    "ID": "SE_ASIA",
+    "KH": "SE_ASIA",
+    "MM": "SE_ASIA",
+    # 大洋洲
+    "AU": "OCEANIA",
+    "NZ": "OCEANIA",
+    # 南美
+    "BR": "SOUTH_AM",
+    "AR": "SOUTH_AM",
+    "CL": "SOUTH_AM",
+    "CO": "SOUTH_AM",
+    "PE": "SOUTH_AM",
+    "VE": "SOUTH_AM",
+    "UY": "SOUTH_AM",
+    "PY": "SOUTH_AM",
+    "BO": "SOUTH_AM",
+    "EC": "SOUTH_AM",
+    # 中东
+    "IL": "MIDDLE_EAST",
+    "AE": "MIDDLE_EAST",
+    "SA": "MIDDLE_EAST",
+    "QA": "MIDDLE_EAST",
+    "BH": "MIDDLE_EAST",
+    "KW": "MIDDLE_EAST",
+    "OM": "MIDDLE_EAST",
+    "JO": "MIDDLE_EAST",
+    "LB": "MIDDLE_EAST",
+    "IQ": "MIDDLE_EAST",
+    "IR": "MIDDLE_EAST",
+    # 非洲
+    "ZA": "AFRICA",
+    "EG": "AFRICA",
+    "NG": "AFRICA",
+    "KE": "AFRICA",
+    "MA": "AFRICA",
+    "DZ": "AFRICA",
+    "TN": "AFRICA",
+    "GH": "AFRICA",
+    "CI": "AFRICA",
+    "SN": "AFRICA",
+}
+
 _SUBSCRIPTION_FILE = ".proxy_subscription.json"
 _GEO_ENRICH_BATCH = 100
 _GEO_ENRICH_INTERVAL = 1.4
@@ -456,13 +563,80 @@ def delete_proxy_row(proxy_id: str) -> list[str]:
     return reset
 
 
+def pick_failover_proxy(
+    dead_country: Optional[str],
+    exclude_ids: Optional[set[str]] = None,
+) -> Optional[Any]:
+    """给挂掉的代理挑一个接替者（空闲代理，一账号一代理）。
+
+    优先级：同国家 -> 同地区组 -> 任意空闲代理；每档内先取测通过的、
+    再按延迟最低。只挑没有账号绑定的（保证一账号一代理），
+    找不到返回 None（调用方再改直连兜底）。
+    """
+    exclude = exclude_ids or set()
+    bound = accounts_count_by_proxy()
+    rows = [
+        r
+        for r in list_proxy_rows()
+        if str(r.id) not in bound and str(r.id) not in exclude
+    ]
+    if not rows:
+        return None
+
+    def _rank(row: Any) -> tuple:
+        return (
+            row.last_test_ok is not True,
+            row.latency_ms if row.latency_ms is not None else 10**9,
+        )
+
+    cc = (dead_country or "").upper()
+    if cc:
+        same_country = [r for r in rows if (r.country_code or "").upper() == cc]
+        if same_country:
+            return sorted(same_country, key=_rank)[0]
+        group = _REGION_GROUPS.get(cc)
+        if group:
+            same_group = [
+                r
+                for r in rows
+                if _REGION_GROUPS.get((r.country_code or "").upper()) == group
+            ]
+            if same_group:
+                return sorted(same_group, key=_rank)[0]
+    return sorted(rows, key=_rank)[0]
+
+
 def reset_accounts_bound_to(proxy_id: str) -> list[str]:
-    """把绑定了某代理的账号改回直连（删代理 / 中伊剔除时调用）。"""
+    """把绑定了某代理的账号转移到别的代理（删代理 / 中伊剔除时调用）。
+
+    故障转移：先找同国家空闲代理，再找同地区组，最后找任意空闲代理；
+    实在没有才改回直连兜底。全程保持一账号一代理，不设账号连接数上限。
+    返回受影响的账号名。
+    """
     reset: list[str] = []
+    dead_country: Optional[str] = None
+    with _db() as db:
+        dead_row = db.query(Proxy).filter(Proxy.id == str(proxy_id)).first()
+        if dead_row is not None:
+            dead_country = dead_row.country_code
+    taken: set[str] = set()
     for name in list_account_names():
         profile = get_account_profile(name) or {}
         if str(profile.get("proxy_id") or "") == str(proxy_id):
-            set_account_profile(name, proxy_mode="direct", proxy_id=None, proxy="")
+            target = pick_failover_proxy(dead_country, exclude_ids=taken)
+            if target is not None:
+                taken.add(str(target.id))
+                set_account_profile(name, proxy_id=str(target.id))
+                logger.info(
+                    "账号 %s 代理故障转移: %s -> %s (%s)",
+                    name,
+                    proxy_id,
+                    target.id,
+                    target.label,
+                )
+            else:
+                set_account_profile(name, proxy_mode="direct", proxy_id=None, proxy="")
+                logger.info("账号 %s 代理故障转移无可用代理，改直连", name)
             reset.append(name)
     return reset
 
@@ -1083,7 +1257,7 @@ async def run_proxy_sync() -> dict:
                     if alive:
                         _sync_job["kept_in_use"] = _sync_job.get("kept_in_use", 0) + 1
                         continue
-                    # 死了：删，绑它的号按现有规则改直连
+                    # 死了：删，绑它的号故障转移（同国家->同地区组->任意空闲->直连兜底）
                 delete_proxy_row(row.id)
                 _sync_job["removed"] += 1
         _sync_job["status"] = "done"

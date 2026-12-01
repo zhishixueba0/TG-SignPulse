@@ -409,3 +409,100 @@ async def test_ensure_proxy_dict_usable_blocks_dead_proxy(monkeypatch):
     await proxy_store.ensure_proxy_dict_usable(
         {"type": "mtproto", "hostname": "1.2.3.4", "port": 443, "secret": "aa" * 16}
     )
+
+
+def test_deleted_proxy_fails_over_to_same_country_free_proxy(
+    memory_session_local, isolated_env
+):
+    """代理挂了：先转移到同国家空闲代理，不直接改直连。"""
+    dead = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.8", port=1080, label="dead-de"
+    )
+    proxy_store.update_proxy_enrichment(dead.id, country_code="DE", is_hosting=True)
+    spare = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.9", port=1080, label="spare-de"
+    )
+    proxy_store.update_proxy_enrichment(
+        spare.id,
+        country_code="DE",
+        is_hosting=True,
+        latency_ms=120,
+        last_test_ok=True,
+    )
+    set_account_profile("acct1", proxy_mode="pool", proxy_id=dead.id)
+    reset = proxy_store.delete_proxy_row(dead.id)
+    assert "acct1" in reset
+    binding = proxy_store.get_account_proxy_binding("acct1")
+    assert binding["proxy_id"] == spare.id
+    assert binding["mode"] != "direct"
+    assert proxy_store.resolve_account_proxy_url("acct1") is not None
+
+
+def test_deleted_proxy_fails_over_to_same_region_when_no_same_country(
+    memory_session_local, isolated_env
+):
+    """同国家没有空闲代理：转移到同地区组（DE -> NL，同属 EU_WEST）。"""
+    dead = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.8", port=1080, label="dead-de"
+    )
+    proxy_store.update_proxy_enrichment(dead.id, country_code="DE", is_hosting=True)
+    spare_nl = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.10", port=1080, label="spare-nl"
+    )
+    proxy_store.update_proxy_enrichment(
+        spare_nl.id,
+        country_code="NL",
+        is_hosting=True,
+        latency_ms=150,
+        last_test_ok=True,
+    )
+    spare_us = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.11", port=1080, label="spare-us"
+    )
+    proxy_store.update_proxy_enrichment(
+        spare_us.id,
+        country_code="US",
+        is_hosting=True,
+        latency_ms=50,
+        last_test_ok=True,
+    )
+    set_account_profile("acct1", proxy_mode="pool", proxy_id=dead.id)
+    proxy_store.delete_proxy_row(dead.id)
+    binding = proxy_store.get_account_proxy_binding("acct1")
+    # NL 与 DE 同组，优先于延迟更低但不同组的 US
+    assert binding["proxy_id"] == spare_nl.id
+
+
+def test_failover_keeps_one_account_per_proxy(memory_session_local, isolated_env):
+    """同一批故障转移不把两个号分到同一个空闲代理上。"""
+    dead = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.8", port=1080, label="dead-de"
+    )
+    proxy_store.update_proxy_enrichment(dead.id, country_code="DE", is_hosting=True)
+    spare1 = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.9", port=1080, label="spare-de-1"
+    )
+    proxy_store.update_proxy_enrichment(
+        spare1.id,
+        country_code="DE",
+        is_hosting=True,
+        latency_ms=100,
+        last_test_ok=True,
+    )
+    spare2 = proxy_store.create_proxy(
+        ptype="socks5", host="5.6.7.10", port=1080, label="spare-de-2"
+    )
+    proxy_store.update_proxy_enrichment(
+        spare2.id,
+        country_code="DE",
+        is_hosting=True,
+        latency_ms=200,
+        last_test_ok=True,
+    )
+    set_account_profile("acct1", proxy_mode="pool", proxy_id=dead.id)
+    set_account_profile("acct2", proxy_mode="pool", proxy_id=dead.id)
+    proxy_store.delete_proxy_row(dead.id)
+    b1 = proxy_store.get_account_proxy_binding("acct1")
+    b2 = proxy_store.get_account_proxy_binding("acct2")
+    assert b1["proxy_id"] != b2["proxy_id"]
+    assert {b1["proxy_id"], b2["proxy_id"]} == {spare1.id, spare2.id}
