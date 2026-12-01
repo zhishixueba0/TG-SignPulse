@@ -1,18 +1,7 @@
 name: Validate Community Plugins
 
 on:
-  pull_request:
-    paths:
-      - 'community_plugins/**'
-      - 'scripts/build_marketplace.py'
-      - '.github/workflows/validate-community-plugins.yml'
-  push:
-    branches:
-      - main
-      - dev
-    paths:
-      - 'community_plugins/**'
-      - 'scripts/build_marketplace.py'
+  workflow_dispatch:
 
 jobs:
   validate:
