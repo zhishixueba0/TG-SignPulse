@@ -19,7 +19,7 @@ import {
   submitPasskeyPassword,
 } from '../../lib/api'
 import { getAuthToken } from '../../lib/api/core'
-import { listProxies, sortProxyOptions, type ProxyItem } from '../../lib/api/proxies'
+import { listProxies, availableProxyOptions, sortProxyOptions, type ProxyItem } from '../../lib/api/proxies'
 import { loginProxyPayload, poolProxyOptionLabel, type LoginProxyMode } from '../../lib/login-proxy'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
@@ -154,8 +154,10 @@ const proxyId = ref('')
 const poolProxies = ref<ProxyItem[]>([])
 const poolFailed = ref(false)
 const poolLoading = ref(false)
-/** 下拉选项按名称字母排序（去旗帜后比较） */
-const sortedPoolProxies = computed(() => sortProxyOptions(poolProxies.value))
+/** 下拉选项：先去掉已被其他账号占用的，再按名称自然排序（新账号没有已绑代理） */
+const sortedPoolProxies = computed(() =>
+  sortProxyOptions(availableProxyOptions(poolProxies.value)),
+)
 
 const loadPool = async () => {
   const token = getAuthToken()

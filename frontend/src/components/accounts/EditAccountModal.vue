@@ -4,7 +4,7 @@ import Modal from '../Modal.vue'
 import AccountImpactModal from './AccountImpactModal.vue'
 import { previewAccountChange, applyAccountChange, listDeviceProfiles, type AccountChangePlan, type DeviceProfilePreset } from '../../lib/api/accounts'
 import { updateAccount } from '../../lib/api'
-import { listProxies, proxyOptionLabel, sortProxyOptions, type ProxyItem, type ProxyMode } from '../../lib/api/proxies'
+import { listProxies, availableProxyOptions, proxyOptionLabel, sortProxyOptions, type ProxyItem, type ProxyMode } from '../../lib/api/proxies'
 import { getAuthToken } from '../../lib/api/core'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
@@ -45,8 +45,12 @@ const error = ref('')
 const poolProxies = ref<ProxyItem[]>([])
 const poolFailed = ref(false)
 const poolLoading = ref(false)
-/** 下拉选项按名称字母排序（去旗帜后比较） */
-const sortedPoolProxies = computed(() => sortProxyOptions(poolProxies.value))
+/** 下拉选项：先去掉已被其他账号占用的（当前号已绑的那个保留），再按名称自然排序 */
+const sortedPoolProxies = computed(() =>
+  sortProxyOptions(
+    availableProxyOptions(poolProxies.value, props.account?.raw?.proxy_id),
+  ),
+)
 const deviceFamilies = ref<Record<string, DeviceProfilePreset[]>>({})
 const deviceLoadFailed = ref(false)
 

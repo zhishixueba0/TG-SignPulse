@@ -45,10 +45,27 @@ export function proxyOptionSortKey(item: ProxyItem): string {
   return (item.label || '').replace(/^[\u{1F1E6}-\u{1F1FF}]{2}[\s-]*/u, '')
 }
 
-/** 下拉选项按名称字母排序后的副本（不改原数组）。 */
+/** 下拉选项按名称自然排序后的副本（不改原数组）。
+ * 名称尾部的序号按数字比，不是按字符串比：DE-机房-11 排在 DE-机房-104 前面，
+ * 否则 "104" 会因为首字符 '0' < '1' 而排到 "11" 前面。 */
 export function sortProxyOptions(items: ProxyItem[]): ProxyItem[] {
   return [...items].sort((a, b) =>
-    proxyOptionSortKey(a).localeCompare(proxyOptionSortKey(b), 'en'),
+    proxyOptionSortKey(a).localeCompare(proxyOptionSortKey(b), 'en', {
+      numeric: true,
+    }),
+  )
+}
+
+/** 下拉可选代理：去掉已被其他账号占用的，只留空闲的。
+ * currentProxyId 是正在编辑的账号已绑的代理（保存时的值），保留它是为了让
+ * 当前选择不凭空消失；新账号没有已绑代理，传空即可。
+ * accounts_count 由后端列表接口返回（每代理绑了几个号）。 */
+export function availableProxyOptions(
+  items: ProxyItem[],
+  currentProxyId?: string | null,
+): ProxyItem[] {
+  return items.filter(
+    (p) => (p.accounts_count ?? 0) <= 0 || p.id === currentProxyId,
   )
 }
 

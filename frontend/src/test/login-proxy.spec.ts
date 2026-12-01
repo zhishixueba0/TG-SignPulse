@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { loginProxyPayload, poolProxyOptionLabel } from '../lib/login-proxy'
-import { sortProxyOptions } from '../lib/api/proxies'
+import { sortProxyOptions, availableProxyOptions } from '../lib/api/proxies'
 import type { ProxyItem } from '../lib/api/proxies'
 
 describe('login-proxy', () => {
@@ -78,5 +78,46 @@ describe('login-proxy', () => {
       { ...flagged, id: 'c', label: '🇮🇳-IN-ISP' },
     ] as ProxyItem[]
     expect(sortProxyOptions(items).map((p) => p.id)).toEqual(['b', 'c', 'a'])
+  })
+
+  it('序号按数字排：11 在 104 前面，无序号的在最前面', () => {
+    const base = {
+      ptype: 'mtproto',
+      host: '1.1.1.1',
+      resolved_ip: '1.1.1.1',
+      org: null,
+      isp: null,
+      announced_asn: null,
+      accounts_count: 0,
+    } as ProxyItem
+    const items = [
+      { ...base, id: 'x', label: '🇩🇪-DE-机房-104' },
+      { ...base, id: 'y', label: '🇩🇪-DE-机房-11' },
+      { ...base, id: 'z', label: '🇩🇪-DE-机房' },
+      { ...base, id: 'w', label: '🇩🇪-DE-机房-02' },
+    ] as ProxyItem[]
+    expect(sortProxyOptions(items).map((p) => p.id)).toEqual(['z', 'w', 'y', 'x'])
+  })
+
+  it('下拉去掉已被其他账号占用的代理，当前号已绑的保留', () => {
+    const base = {
+      ptype: 'mtproto',
+      host: '1.1.1.1',
+      resolved_ip: '1.1.1.1',
+      org: null,
+      isp: null,
+      announced_asn: null,
+    } as ProxyItem
+    const items = [
+      { ...base, id: 'free', label: 'DE-机房-01', accounts_count: 0 },
+      { ...base, id: 'mine', label: 'DE-机房-02', accounts_count: 1 },
+      { ...base, id: 'theirs', label: 'DE-机房-03', accounts_count: 1 },
+    ] as ProxyItem[]
+    expect(availableProxyOptions(items, 'mine').map((p) => p.id)).toEqual([
+      'free',
+      'mine',
+    ])
+    // 新账号没有已绑代理：被占的都去掉
+    expect(availableProxyOptions(items).map((p) => p.id)).toEqual(['free'])
   })
 })
