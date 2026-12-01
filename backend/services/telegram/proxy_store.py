@@ -792,10 +792,8 @@ def _route_phone(account_name: str, profile: dict) -> Optional[str]:
     if isinstance(phone, int):
         return str(phone)
     key = (account_name or "").strip()
-    # key 可能带 + 前缀（如 +2349154706420），先去掉再判断
-    digits = key[1:] if key.startswith("+") else key
-    if digits.isdigit() and len(digits) >= 10:
-        return digits
+    if key.isdigit() and len(key) >= 10:
+        return key
     return None
 
 
