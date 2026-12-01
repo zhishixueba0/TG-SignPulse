@@ -29,6 +29,7 @@ from typing import Any, Optional
 from backend.core.config import get_settings
 from backend.models.proxy import Proxy
 from backend.services.telegram.proxy_geo import (
+    _resolve_ip,
     is_auto_label,
     is_blocked_geo,
     lookup_geo,
@@ -791,8 +792,10 @@ def _route_phone(account_name: str, profile: dict) -> Optional[str]:
     if isinstance(phone, int):
         return str(phone)
     key = (account_name or "").strip()
-    if key.isdigit() and len(key) >= 10:
-        return key
+    # key 可能带 + 前缀（如 +2349154706420），先去掉再判断
+    digits = key[1:] if key.startswith("+") else key
+    if digits.isdigit() and len(digits) >= 10:
+        return digits
     return None
 
 
@@ -900,6 +903,7 @@ async def run_proxy_sync() -> dict:
             "removed": 0,
             "blocked_removed": 0,
             "telegram_failed": 0,
+            "dedup_skipped": 0,
             "started_at": utc_now_iso(),
             "finished_at": None,
             "error": None,
@@ -962,6 +966,22 @@ async def run_proxy_sync() -> dict:
                 id(c): ok for c, ok in zip(new_cands, probe_results, strict=True)
             }
         passed_auto_keys: set[tuple] = set()
+        # 池子里已有的入口 IP（resolved_ip = DNS 解析 host 得到的接入地址）：
+        # 同一入口只留一个代理，不同端口也算重复。
+        # 同步只认 (类型, host, 端口, secret) 会把同 IP 不同端口的重复项
+        # 全加回来（2026-12-01 去重 490→180 后一轮同步就加回 272 条）。
+        import ipaddress
+
+        existing_ips: set[str] = set()
+        for _row in list_proxy_rows():
+            _rip = (_row.resolved_ip or "").strip()
+            if not _rip:
+                continue
+            try:
+                ipaddress.ip_address(_rip)
+            except ValueError:
+                continue
+            existing_ips.add(_rip)
         now = utc_now_naive()
         for cand, (reachable, latency) in zip(candidates, results, strict=True):
             key = _dedup_key(
@@ -986,6 +1006,12 @@ async def run_proxy_sync() -> dict:
             if not probe_ok_map.get(id(cand), False):
                 # TCP 通但 Telegram 不通：直接剔除，不入库
                 _sync_job["telegram_failed"] = _sync_job.get("telegram_failed", 0) + 1
+                continue
+            # 同入口 IP 跳过：池子里已有这个 IP（不管端口），不再重复入库。
+            # 解析失败（对面网络死了）时不猜 IP，走正常入库，归属地补全时再定。
+            _cand_ip = await _resolve_ip(cand["host"])
+            if _cand_ip and _cand_ip in existing_ips:
+                _sync_job["dedup_skipped"] = _sync_job.get("dedup_skipped", 0) + 1
                 continue
             try:
                 row = create_proxy(
@@ -1012,6 +1038,8 @@ async def run_proxy_sync() -> dict:
                 continue
             passed_auto_keys.add(key)
             _sync_job["added"] += 1
+            if _cand_ip:
+                existing_ips.add(_cand_ip)
             # 新加的自动代理后台补归属地（不阻塞同步结果）
             asyncio.create_task(enrich_proxy(row.id))
 
