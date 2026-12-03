@@ -1056,8 +1056,9 @@ async def _fetch_subscription_text(url: str) -> str:
 async def run_proxy_sync() -> dict:
     """订阅同步：拉取 → 解析 → 20 并发 TCP 测试 → 只保留连通的自动代理。
 
-    手动代理永不删改；不在新列表里或这次 TCP 没通过的自动代理删除，
-    绑了它的账号改回直连；中伊自动代理直接剔除。
+    手动代理永不删改；不在新列表里的自动代理删除（绑了它的账号先实测，
+    通的留着）；还在订阅里、只是这轮 TCP 没通过的，先实测 Telegram 握手
+    再定生死，不因单次 TCP 抖动误删；中伊自动代理直接剔除。
     """
     from backend.services.telegram.proxy_parse import parse_subscription_text
     from backend.utils.time import utc_now_naive
@@ -1086,6 +1087,12 @@ async def run_proxy_sync() -> dict:
         text = await _fetch_subscription_text(sync_url)
         candidates = parse_subscription_text(text)
         _sync_job["fetched"] = len(candidates)
+        # 订阅里全部候选的去重 key（不管 TCP 过没过）：删代理时用它区分
+        # “供应商下架了”和“还在订阅里、只是这轮 TCP 没通过”。
+        sub_keys = {
+            _dedup_key(c["ptype"], c["host"], c["port"], c.get("secret"))
+            for c in candidates
+        }
 
         # 手动代理按短键（不含 secret）也跳过，避免同址不同 secret 的重复
         manual_short_keys = {
@@ -1235,15 +1242,19 @@ async def run_proxy_sync() -> dict:
                     continue
                 delete_proxy_row(row.id)
                 _sync_job["blocked_removed"] += 1
-        # 不在新列表里或这次 TCP 没通过的自动代理删除
-        # （已被账号绑定的先实测 Telegram 握手：通的留着，只删真死了的；
-        # 没人用的直接删，保持池子清理）
+        # 不在新列表里或这次 TCP 没通过的自动代理删除。
+        # 已绑定的先实测 Telegram 握手：通的留着，只删真死了的。
+        # 没人用的：如果还在订阅里（只是这轮 TCP 没通过），也先实测再定
+        # 生死——单次 TCP 抖动不直接删（2026-12-03 同步误删 111 个 DE 的
+        # 教训：都在订阅里、TCP 也活着，只因那轮测试没通过就被删了）。
+        # 只有供应商真下架了（不在订阅里）且没人用的，才直接删。
         for row in list_proxy_rows():
             if row.source != "freeproxydb":
                 continue
             key = _dedup_key(row.ptype, row.host, row.port, _decrypt(row.secret))
             if key not in passed_auto_keys:
-                if bound_counts.get(str(row.id), 0) > 0:
+                bound = bound_counts.get(str(row.id), 0) > 0
+                if bound or key in sub_keys:
                     pd = proxy_dict_for_row(row)
                     alive = False
                     if pd is not None:
@@ -1255,7 +1266,12 @@ async def run_proxy_sync() -> dict:
                         except Exception:
                             alive = False
                     if alive:
-                        _sync_job["kept_in_use"] = _sync_job.get("kept_in_use", 0) + 1
+                        if bound:
+                            _sync_job["kept_in_use"] = (
+                                _sync_job.get("kept_in_use", 0) + 1
+                            )
+                        else:
+                            _sync_job["kept"] = _sync_job.get("kept", 0) + 1
                         continue
                     # 死了：删，绑它的号故障转移（同国家->同地区组->任意空闲->直连兜底）
                 delete_proxy_row(row.id)

@@ -377,6 +377,102 @@ async def test_sync_deletes_bound_proxy_not_in_new_list_when_dead(
 
 
 @pytest.mark.asyncio
+async def test_sync_keeps_unbound_proxy_in_list_when_tcp_failed_but_alive(
+    memory_session_local, isolated_env, monkeypatch
+):
+    """没绑定的代理还在订阅里、这轮 TCP 没通过、但实测还活着：同步不删。
+
+    回归 2026-12-03：同步误删 111 个 DE——都在订阅里、TCP 也活着，只因
+    那轮测试没通过就被删了（没绑定的直接删，不复核）。规则：还在订阅里
+    的先实测，通的留着，只删真死了的。
+    """
+    row = proxy_store.create_proxy(
+        ptype="socks5",
+        host="5.6.7.8",
+        port=1080,
+        label="unbound-in-list",
+        source="freeproxydb",
+    )
+
+    async def fake_fetch(url):
+        # 新列表里有 5.6.7.8（只是在这轮 TCP 测试里没通过）
+        return "socks5://5.6.7.8:1080"
+
+    async def fake_tcp(host, port, timeout=3.0):
+        if host == "5.6.7.8":
+            return (False, None)
+        return (True, 10)
+
+    async def fake_probe(*args, **kwargs):
+        from backend.utils.proxy import ProxyProbeOutcome, ProxyProbeStatus
+
+        return ProxyProbeOutcome(status=ProxyProbeStatus.OK, detail="ok", code="OK")
+
+    async def fake_enrich(proxy_id):
+        return {}
+
+    async def fake_enrich_unknown(limit=100):
+        return 0
+
+    monkeypatch.setattr(proxy_store, "_fetch_subscription_text", fake_fetch)
+    monkeypatch.setattr(proxy_store, "tcp_test_async", fake_tcp)
+    monkeypatch.setattr("backend.utils.proxy.probe_proxy_exit", fake_probe)
+    monkeypatch.setattr(proxy_store, "enrich_proxy", fake_enrich)
+    monkeypatch.setattr(proxy_store, "enrich_unknown_proxies", fake_enrich_unknown)
+
+    job = await proxy_store.run_proxy_sync()
+
+    assert job["status"] == "done"
+    assert proxy_store.get_proxy_row(row.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_sync_deletes_unbound_proxy_in_list_when_tcp_failed_and_dead(
+    memory_session_local, isolated_env, monkeypatch
+):
+    """没绑定的代理还在订阅里、TCP 没通过、实测也死了：同步照样删。"""
+    row = proxy_store.create_proxy(
+        ptype="socks5",
+        host="5.6.7.8",
+        port=1080,
+        label="unbound-in-list-dead",
+        source="freeproxydb",
+    )
+
+    async def fake_fetch(url):
+        return "socks5://5.6.7.8:1080"
+
+    async def fake_tcp(host, port, timeout=3.0):
+        if host == "5.6.7.8":
+            return (False, None)
+        return (True, 10)
+
+    async def fake_probe(*args, **kwargs):
+        from backend.utils.proxy import ProxyProbeOutcome, ProxyProbeStatus
+
+        return ProxyProbeOutcome(
+            status=ProxyProbeStatus.FAILED, detail="dead", code="FAILED"
+        )
+
+    async def fake_enrich(proxy_id):
+        return {}
+
+    async def fake_enrich_unknown(limit=100):
+        return 0
+
+    monkeypatch.setattr(proxy_store, "_fetch_subscription_text", fake_fetch)
+    monkeypatch.setattr(proxy_store, "tcp_test_async", fake_tcp)
+    monkeypatch.setattr("backend.utils.proxy.probe_proxy_exit", fake_probe)
+    monkeypatch.setattr(proxy_store, "enrich_proxy", fake_enrich)
+    monkeypatch.setattr(proxy_store, "enrich_unknown_proxies", fake_enrich_unknown)
+
+    job = await proxy_store.run_proxy_sync()
+
+    assert job["status"] == "done"
+    assert proxy_store.get_proxy_row(row.id) is None
+
+
+@pytest.mark.asyncio
 async def test_ensure_proxy_dict_usable_blocks_dead_proxy(monkeypatch):
     """绑定前探活拦截：死代理拒绑、活代理放行、直连（None）直接放行。"""
 
