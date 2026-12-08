@@ -1089,7 +1089,7 @@
     "webdavDownload": "下载",
     "webdavDownloadOk": "已开始下载远端备份",
     "webdavDownloadFailed": "下载远端备份失败",
-    "webdavDownloadHint": "下载到本机后请停服再解压覆盖 data/ 恢复；面板不会在线热恢复。",
+    "webdavDownloadHint": "下载后可用下方「从归档恢复数据」在线恢复（无需停容器）；也可停服解压覆盖 data/ 手动恢复。",
     "botTokenSavedHint": "已保存（留空不修改，输入新 Token 可覆盖）",
     "saveBackupSettings": "保存备份设置",
     "flowRetryHint": "任务中单独设置的重试次数优先；此处仅在任务未设置时生效。",

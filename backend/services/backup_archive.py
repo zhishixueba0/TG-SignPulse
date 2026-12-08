@@ -23,6 +23,7 @@ from backend.services.backup_manifest import (
     file_hash,
     snapshot_sqlite_database,
 )
+from backend.utils.atomic_io import read_json_safe, write_json_atomic
 
 logger = logging.getLogger("backend.backup_archive")
 
@@ -441,6 +442,10 @@ def run_auto_backup(
             logger.warning("删除本地自动备份失败 %s: %s", dest, exc)
 
     removed = prune_backups(backup_dir, keep)
+    # 只有打包成功且（配置了 WebDAV 时）上传也成功，才算一次成功备份。
+    # 上传失败不记录，启动补跑会再试，避免本地有一份就以为远端也有了。
+    if not do_webdav or upload_succeeded:
+        record_backup_success(data_dir)
     return {
         "success": True,
         "path": path_out,
@@ -452,6 +457,45 @@ def run_auto_backup(
         "webdav": webdav_result,
         "external_paths": external_backup_paths(data_dir),
     }
+
+
+def _backup_state_file(data_dir: Path) -> Path:
+    return Path(data_dir) / ".auto_backup_state.json"
+
+
+def read_last_backup_at(data_dir: Path) -> Optional[datetime]:
+    """读取上次成功自动备份时间（UTC aware），无记录或损坏返回 None。
+
+    供调度器启动时判断备份是否超期、要不要补跑。备份任务是 interval
+    触发，容器重启会重置 24 小时倒计时；没有这个记录，重启频繁时
+    备份会被一直拖后，失败了也没人知道（2026-12-06/07 两天备份
+    因数据库连接损坏失败，坚果云上缺了两份）。
+    """
+    data = read_json_safe(_backup_state_file(data_dir), default={})
+    raw = data.get("last_success_at") if isinstance(data, dict) else None
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def record_backup_success(data_dir: Path, when: Optional[datetime] = None) -> None:
+    """记录一次成功自动备份时间。写失败只记日志，不影响备份本身。"""
+    moment = when or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    try:
+        write_json_atomic(
+            _backup_state_file(data_dir),
+            {"last_success_at": moment.isoformat()},
+        )
+    except Exception as exc:
+        logger.warning("记录自动备份成功时间失败: %s", exc)
 
 
 def should_run_auto_backup(settings: Optional[dict]) -> bool:

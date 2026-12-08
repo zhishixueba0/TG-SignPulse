@@ -513,16 +513,26 @@ async def _job_auto_backup() -> None:
                 detail=f"path={result.get('path') or '-'}",
             )
     except Exception as exc:
-        # 顶层兜底：自动备份 Job 失败不能阻塞调度器，但要推送告警
+        # 顶层兜底：自动备份 Job 失败不能阻塞调度器，但要推送告警。
+        # cfg 为空说明连配置都没读到，再单独加载一次，避免通知被跳过
+        # （2026-12-06/07 备份失败没通知到人，缺口之一）。
         logger.error("自动备份任务失败: %s", exc, exc_info=True)
         try:
             from backend.services.push_notifications import (
                 send_auto_backup_failure_notification,
             )
 
-            if cfg:
+            notify_cfg = cfg
+            if not notify_cfg:
+                try:
+                    from backend.services.config import get_config_service
+
+                    notify_cfg = get_config_service().get_global_settings()
+                except Exception:
+                    notify_cfg = {}
+            if notify_cfg:
                 await send_auto_backup_failure_notification(
-                    cfg, error=str(exc), detail="scheduler exception"
+                    notify_cfg, error=str(exc), detail="scheduler exception"
                 )
         except Exception:
             logger.exception("自动备份失败通知也发送失败")
@@ -566,6 +576,41 @@ def _sync_auto_backup_job() -> None:
                 coalesce=True,
             )
             logger.info("自动备份任务已注册：每 %s 小时", hours)
+            # 启动补跑：interval 触发的首次运行在注册后一个间隔，容器重启
+            # 会把备份拖满 24 小时；上次备份已超期（或无记录）时尽快补一次，
+            # 未超期但剩余不足一个间隔时按到期时间跑，不因重启推迟。
+            try:
+                from datetime import timezone
+                from pathlib import Path
+
+                from backend.core.config import get_settings
+                from backend.services.backup_archive import read_last_backup_at
+
+                data_dir = Path(get_settings().resolve_base_dir())
+                last = read_last_backup_at(data_dir)
+                now = datetime.now(timezone.utc)
+                interval_td = timedelta(hours=hours)
+                if last is None:
+                    next_run = now + timedelta(minutes=5)
+                else:
+                    due = last + interval_td
+                    if due <= now:
+                        next_run = now + timedelta(minutes=5)
+                    elif due < now + interval_td:
+                        next_run = due
+                    else:
+                        next_run = None
+                if next_run is not None:
+                    job = scheduler.get_job(job_id)
+                    if job is not None:
+                        job.modify(next_run_time=next_run)
+                        logger.info(
+                            "自动备份下次运行调整为 %s（上次成功 %s）",
+                            next_run.isoformat(),
+                            last.isoformat() if last else "无记录",
+                        )
+            except Exception as exc:
+                logger.warning("自动备份补跑检查失败: %s", exc)
         else:
             try:
                 scheduler.remove_job(job_id)

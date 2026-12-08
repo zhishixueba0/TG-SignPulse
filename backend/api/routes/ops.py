@@ -579,8 +579,8 @@ def backup_status(current_user: User = Depends(get_current_user)):
             "备份落点支持 WebDAV 远端备份与本地直接导出。",
         ],
         restore_hint=(
-            "恢复：停止服务 → 解压 tar.gz 到 APP_DATA_DIR 覆盖对应路径 → 重启。"
-            "详见文档运维手册。"
+            "恢复：面板「从归档恢复数据」上传归档在线恢复（无需停容器）；"
+            "或停止服务 → 解压覆盖 APP_DATA_DIR → 重启。"
         ),
         webdav_configured=webdav_configured,
         backup_target=normalized_target,

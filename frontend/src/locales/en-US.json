@@ -1089,7 +1089,7 @@
     "webdavDownload": "Download",
     "webdavDownloadOk": "Remote backup download started",
     "webdavDownloadFailed": "Failed to download remote backup",
-    "webdavDownloadHint": "After download, stop the service and extract over data/ to restore. The panel cannot restore a running deployment.",
+    "webdavDownloadHint": "After download, restore online with Restore data from archive below (no need to stop the container), or stop the service and extract over data/ manually.",
     "botTokenSavedHint": "Saved (leave empty to keep; enter a new token to replace)",
     "saveBackupSettings": "Save backup settings",
     "flowRetryHint": "Per-task retry count takes priority; used only when the task has none.",
