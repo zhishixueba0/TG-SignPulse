@@ -1286,6 +1286,110 @@ async def run_proxy_sync() -> dict:
     return dict(_sync_job)
 
 
+async def run_proxy_dedup() -> dict:
+    """按入口 IP 去重：同一入口只留一个代理（优先绑了账号的，再延迟最低、
+    最早创建），其余没人用的删掉。先把 resolved_ip 为空/非法的补解析出来。
+
+    原来是宿主机 cron 用独立进程跑（docker exec），与面板进程同时写同一个
+    SQLite WAL 库，跨进程 WAL 状态对不上会让面板连接报 disk I/O error
+    （2026-12-08）。搬进面板进程后只有一个写者，消除这个隐患。
+    """
+    result = {
+        "backfilled": 0,
+        "dup_groups": 0,
+        "removed": 0,
+        "remaining": 0,
+        "skipped": False,
+    }
+    # 同步正在跑时不去重，避免删掉同步刚加进来还没处理完的代理
+    if _sync_job.get("status") == "running":
+        result["skipped"] = True
+        logger.info("代理去重跳过：订阅同步正在运行")
+        return result
+
+    def _valid_ip(value: str) -> bool:
+        try:
+            ipaddress.ip_address(value)
+            return True
+        except ValueError:
+            return False
+
+    # 1) 补解析空/非法 resolved_ip（动态 DNS 域名解析时好时坏，漏网的在这里补）
+    for row in list_proxy_rows():
+        rip = (row.resolved_ip or "").strip()
+        if rip and _valid_ip(rip):
+            continue
+        ip = await _resolve_ip(row.host)
+        if ip:
+            update_proxy_enrichment(row.id, resolved_ip=ip)
+            result["backfilled"] += 1
+
+    # 2) 按入口 IP 分组，找重复组（同一入口 = 同一台服务器，不同端口也算重复）
+    groups: dict[str, list] = {}
+    for row in list_proxy_rows():
+        rip = (row.resolved_ip or "").strip()
+        if not _valid_ip(rip):
+            continue
+        groups.setdefault(rip, []).append(row)
+    dups = {ip: group for ip, group in groups.items() if len(group) > 1}
+    result["dup_groups"] = len(dups)
+    if not dups:
+        result["remaining"] = len(list_proxy_rows())
+        logger.info(
+            "代理去重：补解析 %s，无重复，池子 %s 条",
+            result["backfilled"],
+            result["remaining"],
+        )
+        return result
+
+    # 3) 每组留一个：优先绑了账号的，再延迟最低、最早创建；只删没人用的
+    counts = accounts_count_by_proxy()
+
+    def _rank(row: Any) -> tuple:
+        return (
+            0 if counts.get(str(row.id), 0) > 0 else 1,
+            row.latency_ms if row.latency_ms is not None else 10**9,
+            row.created_at.isoformat() if row.created_at else "9999",
+        )
+
+    victims = []
+    for ip, group in dups.items():
+        ordered = sorted(group, key=_rank)
+        keeper = ordered[0]
+        for victim in ordered[1:]:
+            if counts.get(str(victim.id), 0) > 0:
+                # 同一入口下有多个绑了账号的代理：都不删，避免把账号挤走
+                logger.warning(
+                    "代理去重保留绑定的重复代理 %s (%s) -> IP %s",
+                    victim.label,
+                    victim.host,
+                    ip,
+                )
+                continue
+            victims.append(victim)
+            logger.info(
+                "代理去重删 %s (%s) -> IP %s | 留 %s",
+                victim.label,
+                victim.host,
+                ip,
+                keeper.label,
+            )
+
+    for victim in victims:
+        delete_proxy_row(str(victim.id))
+        result["removed"] += 1
+
+    result["remaining"] = len(list_proxy_rows())
+    logger.info(
+        "代理去重：补解析 %s，重复组 %s，删除 %s，池子剩 %s 条",
+        result["backfilled"],
+        result["dup_groups"],
+        result["removed"],
+        result["remaining"],
+    )
+    return result
+
+
 async def _proxy_sync_loop() -> None:
     """启动约 5 分钟后首轮同步，之后每 24 小时一轮。"""
     await asyncio.sleep(300)

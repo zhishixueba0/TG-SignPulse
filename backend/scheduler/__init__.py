@@ -423,6 +423,32 @@ async def _job_device_keepalive() -> None:
         logger.error("设备保活任务失败: %s", exc, exc_info=True)
 
 
+async def _job_proxy_dedup() -> None:
+    """每日代理去重：按入口 IP 只留一个，删掉没人用的重复代理。
+
+    原来是宿主机 cron 用独立进程跑，与面板进程同时写同一个 SQLite WAL 库，
+    跨进程 WAL 状态对不上会让面板连接报 disk I/O error（2026-12-08）。
+    搬进面板进程后只有一个写者。
+    """
+    logger = logging.getLogger("backend.scheduler")
+    try:
+        from backend.services.telegram.proxy_store import run_proxy_dedup
+
+        result = await run_proxy_dedup()
+        logger.info(
+            "Proxy dedup finished: backfilled=%s dup_groups=%s removed=%s "
+            "remaining=%s skipped=%s",
+            result.get("backfilled"),
+            result.get("dup_groups"),
+            result.get("removed"),
+            result.get("remaining"),
+            result.get("skipped"),
+        )
+    except Exception as exc:
+        # 顶层兜底：去重 Job 失败不能阻塞调度器
+        logger.error("代理去重任务失败: %s", exc, exc_info=True)
+
+
 async def _job_auto_backup() -> None:
     """按全局设置执行自动备份。"""
     from pathlib import Path
@@ -790,6 +816,14 @@ async def init_scheduler(sync_on_startup: bool = True) -> AsyncIOScheduler:
             _job_device_keepalive,
             trigger=CronTrigger.from_crontab("30 3 * * *"),
             id="system-device-keepalive",
+            replace_existing=True,
+        )
+
+        # 添加每日凌晨 4:30 执行的代理去重任务（原宿主机 cron 已停用）
+        scheduler.add_job(
+            _job_proxy_dedup,
+            trigger=CronTrigger.from_crontab("30 4 * * *"),
+            id="system-proxy-dedup",
             replace_existing=True,
         )
 

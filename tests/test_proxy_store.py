@@ -473,6 +473,148 @@ async def test_sync_deletes_unbound_proxy_in_list_when_tcp_failed_and_dead(
 
 
 @pytest.mark.asyncio
+async def test_dedup_keeps_bound_and_deletes_unbound_duplicates(
+    memory_session_local, isolated_env
+):
+    """同一入口 IP 的重复代理：留绑了账号的，删没人用的。
+
+    去重原来是宿主机 cron 独立进程跑，与面板同时写同一个 SQLite WAL 库，
+    跨进程 WAL 状态对不上会让面板连接报 disk I/O error（2026-12-08）。
+    搬进面板进程后只有一个写者，逻辑不变。
+    """
+    bound = proxy_store.create_proxy(
+        ptype="socks5",
+        host="a.example.com",
+        port=1080,
+        label="bound",
+        source="freeproxydb",
+    )
+    dup1 = proxy_store.create_proxy(
+        ptype="socks5",
+        host="b.example.com",
+        port=1080,
+        label="dup1",
+        source="freeproxydb",
+    )
+    dup2 = proxy_store.create_proxy(
+        ptype="socks5",
+        host="c.example.com",
+        port=8443,
+        label="dup2",
+        source="freeproxydb",
+    )
+    for row in (bound, dup1, dup2):
+        proxy_store.update_proxy_enrichment(row.id, resolved_ip="94.130.69.33")
+    set_account_profile("acct1", proxy_mode="pool", proxy_id=bound.id)
+
+    result = await proxy_store.run_proxy_dedup()
+
+    assert result["dup_groups"] == 1
+    assert result["removed"] == 2
+    assert proxy_store.get_proxy_row(bound.id) is not None
+    assert proxy_store.get_proxy_row(dup1.id) is None
+    assert proxy_store.get_proxy_row(dup2.id) is None
+    binding = proxy_store.get_account_proxy_binding("acct1")
+    assert binding["proxy_id"] == bound.id
+
+
+@pytest.mark.asyncio
+async def test_dedup_keeps_both_when_two_bound_same_ip(
+    memory_session_local, isolated_env
+):
+    """同一入口 IP 下两个代理都绑了账号：都不删，避免把账号挤走。"""
+    p1 = proxy_store.create_proxy(
+        ptype="socks5",
+        host="a.example.com",
+        port=1080,
+        label="p1",
+        source="freeproxydb",
+    )
+    p2 = proxy_store.create_proxy(
+        ptype="socks5",
+        host="b.example.com",
+        port=1080,
+        label="p2",
+        source="freeproxydb",
+    )
+    for row in (p1, p2):
+        proxy_store.update_proxy_enrichment(row.id, resolved_ip="94.130.69.33")
+    set_account_profile("acct1", proxy_mode="pool", proxy_id=p1.id)
+    set_account_profile("acct2", proxy_mode="pool", proxy_id=p2.id)
+
+    result = await proxy_store.run_proxy_dedup()
+
+    assert result["removed"] == 0
+    assert proxy_store.get_proxy_row(p1.id) is not None
+    assert proxy_store.get_proxy_row(p2.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_dedup_backfills_resolved_ip_then_dedups(
+    memory_session_local, isolated_env, monkeypatch
+):
+    """resolved_ip 为空的先补解析，补完发现跟已有代理同 IP 就去重。"""
+    existing = proxy_store.create_proxy(
+        ptype="socks5",
+        host="a.example.com",
+        port=1080,
+        label="existing",
+        source="freeproxydb",
+    )
+    proxy_store.update_proxy_enrichment(existing.id, resolved_ip="94.130.69.33")
+    newcomer = proxy_store.create_proxy(
+        ptype="socks5",
+        host="dyn.example.com",
+        port=1080,
+        label="newcomer",
+        source="freeproxydb",
+    )
+    # newcomer 的 resolved_ip 为空，补解析后跟 existing 同 IP
+    set_account_profile("acct1", proxy_mode="pool", proxy_id=existing.id)
+
+    async def fake_resolve(host):
+        return "94.130.69.33"
+
+    monkeypatch.setattr(proxy_store, "_resolve_ip", fake_resolve)
+
+    result = await proxy_store.run_proxy_dedup()
+
+    assert result["backfilled"] == 1
+    assert result["removed"] == 1
+    assert proxy_store.get_proxy_row(existing.id) is not None
+    assert proxy_store.get_proxy_row(newcomer.id) is None
+
+
+@pytest.mark.asyncio
+async def test_dedup_skips_when_sync_running(memory_session_local, isolated_env):
+    """订阅同步正在跑时去重跳过，避免删掉同步刚加进来的代理。"""
+    p1 = proxy_store.create_proxy(
+        ptype="socks5",
+        host="a.example.com",
+        port=1080,
+        label="p1",
+        source="freeproxydb",
+    )
+    p2 = proxy_store.create_proxy(
+        ptype="socks5",
+        host="b.example.com",
+        port=1080,
+        label="p2",
+        source="freeproxydb",
+    )
+    for row in (p1, p2):
+        proxy_store.update_proxy_enrichment(row.id, resolved_ip="94.130.69.33")
+
+    proxy_store._sync_job["status"] = "running"
+    result = await proxy_store.run_proxy_dedup()
+
+    assert result["skipped"] is True
+    assert result["removed"] == 0
+    assert proxy_store.get_proxy_row(p1.id) is not None
+    assert proxy_store.get_proxy_row(p2.id) is not None
+
+
+@pytest.mark.asyncio
 async def test_ensure_proxy_dict_usable_blocks_dead_proxy(monkeypatch):
     """绑定前探活拦截：死代理拒绑、活代理放行、直连（None）直接放行。"""
 
