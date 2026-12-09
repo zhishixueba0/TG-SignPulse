@@ -202,3 +202,65 @@ class TestRunBehavior:
         s1 = get_device_keepalive_service()
         s2 = get_device_keepalive_service()
         assert s1 is s2
+
+
+class TestActivityRegistration:
+    @pytest.mark.asyncio()
+    async def test_keepalive_connects_with_updates(self, keepalive):
+        """保活必须带更新通道连接并显式刷在线状态（与登录时一致），
+        否则 Telegram 不算会话活跃。"""
+        await keepalive.svc.run_due()
+        keepalive.tg.check_account_status.assert_awaited_once()
+        _, kwargs = keepalive.tg.check_account_status.await_args
+        assert kwargs.get("no_updates") is False
+        assert kwargs.get("mark_online") is True
+
+    @pytest.mark.asyncio()
+    async def test_due_one_day_before_interval(self, keepalive):
+        """提前一天到期：距上次成功 29 天多（间隔 30）即应保活，
+        避免时间戳对齐把实际间隔拖到 31 天。"""
+        from datetime import datetime, timedelta, timezone
+
+        keepalive.settings["device_keepalive_interval_days"] = 30
+        last_ok = datetime.now(timezone.utc) - timedelta(days=29, hours=1)
+        keepalive.svc.state_file.parent.mkdir(parents=True, exist_ok=True)
+        keepalive.svc.state_file.write_text(
+            json.dumps(
+                {
+                    "accounts": {
+                        "acc1": {
+                            "last_ok_at": last_ok.isoformat().replace("+00:00", "Z"),
+                            "last_error": None,
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = await keepalive.svc.run_due()
+        assert result["kept_alive"] == 1
+        assert result["skipped"] == 0
+
+    @pytest.mark.asyncio()
+    async def test_not_due_well_before_interval(self, keepalive):
+        from datetime import datetime, timedelta, timezone
+
+        keepalive.settings["device_keepalive_interval_days"] = 30
+        last_ok = datetime.now(timezone.utc) - timedelta(days=27)
+        keepalive.svc.state_file.parent.mkdir(parents=True, exist_ok=True)
+        keepalive.svc.state_file.write_text(
+            json.dumps(
+                {
+                    "accounts": {
+                        "acc1": {
+                            "last_ok_at": last_ok.isoformat().replace("+00:00", "Z"),
+                            "last_error": None,
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = await keepalive.svc.run_due()
+        assert result["skipped"] == 1
+        assert result["checked"] == 0

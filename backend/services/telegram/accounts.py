@@ -36,6 +36,7 @@ from backend.utils.tg_session import (
     list_account_names,
     load_account_session_string,
     load_session_string_file,
+    mark_client_online,
     set_account_identity,
     set_account_profile,
     set_account_status,
@@ -653,6 +654,7 @@ class TelegramAccountsMixin:
         account_name: str,
         timeout_seconds: float = 8.0,
         no_updates: bool = True,
+        mark_online: bool = False,
     ) -> Dict[str, Any]:
         """
         检测账号 session 是否可用。
@@ -774,6 +776,11 @@ class TelegramAccountsMixin:
                     me = await asyncio.wait_for(
                         client.get_me(), timeout=timeout_seconds
                     )
+                    if mark_online:
+                        # 与登录时一致：显式刷一次在线状态（best-effort，
+                        # 失败不影响检测结果）。设备保活靠它加带更新通道
+                        # 连接一起确保会话活跃被服务器登记。
+                        await mark_client_online(client, account_name)
             set_account_status(
                 account_name,
                 status="connected",

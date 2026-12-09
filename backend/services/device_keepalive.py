@@ -190,7 +190,10 @@ class DeviceKeepaliveService:
         state = self._load_state()
         account_state = state.setdefault("accounts", {})
         now = utc_now()
-        cutoff = now - timedelta(days=interval_days)
+        # 提前一天到期：保活时间戳与每日运行时刻对齐，按整 interval 判断
+        # 会差几秒被跳过、实际拖到 interval+1 天才保活。提前一天后实际
+        # 间隔正好是 interval 天，不会超期。
+        cutoff = now - timedelta(days=interval_days - 1)
 
         service = get_telegram_service()
         accounts = service.list_accounts(force_refresh=True)
@@ -248,8 +251,17 @@ class DeviceKeepaliveService:
             checked_any = True
 
             try:
+                # 必须带更新通道连接并显式刷在线状态：no_updates=True 时
+                # 只有 get_me 探活，Telegram 不把这种请求算作会话活跃，
+                # date_active 不刷新、不活跃计时不重置，保活等于没做
+                # （2026-12-09 实测：保活成功后 date_active 仍停在数天
+                # 前；带更新通道连接后立即刷新）。mark_online 与登录时
+                # 的 mark_client_online 一致，显式发一次在线状态。
                 status = await service.check_account_status(
-                    account_name, timeout_seconds=12.0, no_updates=True
+                    account_name,
+                    timeout_seconds=12.0,
+                    no_updates=False,
+                    mark_online=True,
                 )
                 ok = bool(status.get("ok"))
                 entry = account_state.setdefault(account_name, {})
